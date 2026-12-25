@@ -6,13 +6,13 @@ Machine-learning experiments for predicting 60-second stock WAP returns relative
 
 ### Tabular pipeline
 
-`Optiver_Trading_Competition.py` loads the 5.24M snapshots with compact data types and drops rows without labels. It builds 32 causal microstructure features from current and backward-looking information, including imbalance and size ratios, spreads, pairwise price relationships, auction phase, and short lags and momentum. Together with the raw inputs, this gives the 45-feature baseline.
+`Code/Optiver_Trading_Competition.py` loads the 5.24M snapshots with compact data types and drops rows without labels. It builds 32 causal microstructure features from current and backward-looking information, including imbalance and size ratios, spreads, pairwise price relationships, auction phase, and short lags and momentum. Together with the raw inputs, this gives the 45-feature baseline.
 
 The script compares zero and median predictions, Ridge, LightGBM, and XGBoost using chronological expanding-window validation. It tunes LightGBM with Optuna on a development validation fold and evaluates refit models on later dates. The 15-trial result below uses this feature and tuning setup, with an untouched 48-day holdout.
 
 ### Sequence models and ensembles
 
-`Optiver_DL_Ensemble.py` reuses the tabular features and adds CatBoost, a GRU, and a causal temporal Transformer. The neural models read each stock’s history as a 12-step sequence covering 120 seconds, using 15 scaled features per step. The script selects neural configurations on expanding validation folds, combines out-of-fold predictions to select blend weights, then evaluates on later dates.
+`Code/Optiver_DL_Ensemble.py` reuses the tabular features and adds CatBoost, a GRU, and a causal temporal Transformer. The neural models read each stock’s history as a 12-step sequence covering 120 seconds, using 15 scaled features per step. The script selects neural configurations on expanding validation folds, combines out-of-fold predictions to select blend weights, then evaluates on later dates.
 
 The ensemble results below are from **quick mode**: the most recent 120 days, split into 96 development days and a 24-day holdout (date IDs 457–480). They are not directly comparable with the 48-day holdout results above.
 
@@ -52,6 +52,6 @@ Install dependencies with `pip install -r requirements.txt`. Download the Optive
 Run either pipeline from the project root:
 
 ```sh
-python Optiver_Trading_Competition.py
-python Optiver_DL_Ensemble.py
+python Code/Optiver_Trading_Competition.py
+python Code/Optiver_DL_Ensemble.py
 ```
