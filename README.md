@@ -1,49 +1,56 @@
 # Market Microstructure Forecasting
 
-Machine-learning experiments for predicting 60-second stock WAP returns relative to a synthetic index from closing-auction and order-book snapshots.
+The objective is to create a predictive model that forecasts closing price movements for a diverse range of Nasdaq-listed stocks using information from the order book and closing auction. The target is each stock's 60-second WAP return relative to a synthetic index.
+
+## Dataset
+
+The project uses the [Optiver Trading at the Close competition data](https://www.kaggle.com/competitions/optiver-trading-at-the-close/data). The training set contains **5,237,980 snapshots** from **200 Nasdaq-listed stocks** across **481 trading dates** (date IDs 0–480). Snapshots are recorded every 10 seconds during the final 10 minutes of trading.
+
+| Attribute | Description |
+|---|---|
+| `stock_id` | Unique identifier for a stock. A stock may be absent from some time buckets. |
+| `date_id` | Sequential identifier for a trading date, consistent across stocks. |
+| `seconds_in_bucket` | Seconds elapsed since the start of the closing-auction window. |
+| `time_id` | Identifier for a time bucket shared by stock rows observed at that timestamp. |
+| `row_id` | Row identifier used to align predictions with the competition submission format. |
+| `imbalance_size` | Dollar amount of unmatched auction interest at the reference price. |
+| `imbalance_buy_sell_flag` | Direction of auction imbalance: `1` buy-side, `-1` sell-side, `0` no imbalance. |
+| `reference_price` | Price chosen to maximize paired shares, then minimize imbalance, then minimize distance from the bid/ask midpoint. It is bounded by the best bid and ask. |
+| `matched_size` | Dollar amount that can be matched at the reference price. |
+| `far_price` | Indicative crossing price that maximizes matched shares using auction interest only. |
+| `near_price` | Indicative crossing price that maximizes matched shares using auction and continuous-market interest. |
+| `bid_price`, `ask_price` | Prices at the most competitive buy and sell levels in the continuous order book. |
+| `bid_size`, `ask_size` | Dollar notional available at the most competitive buy and sell levels. |
+| `wap` | Weighted average price derived from the best bid/ask prices and sizes in the continuous order book. |
+| `target` | Training label: the stock's future 60-second WAP return minus the synthetic index's return, in basis points. |
 
 ## Methods
 
-### Tabular pipeline
+### Tabular forecasting pipeline
 
-`Code/Optiver_Trading_Competition.py` loads the 5.24M snapshots with compact data types and drops rows without labels. It builds 32 causal microstructure features from current and backward-looking information, including imbalance and size ratios, spreads, pairwise price relationships, auction phase, and short lags and momentum. Together with the raw inputs, this gives the 45-feature baseline.
+`Code/Optiver_Trading_Competition.py` loads the 5.24M snapshots with compact data types and removes rows without labels. It builds 32 causal microstructure features from current and backward-looking information, including imbalance and size ratios, spreads, pairwise price relationships, auction phase, and short lags and momentum. Together with the raw inputs, this gives a 45-feature baseline.
 
-The script compares zero and median predictions, Ridge, LightGBM, and XGBoost using chronological expanding-window validation. It tunes LightGBM with Optuna on a development validation fold and evaluates refit models on later dates. The 15-trial result below uses this feature and tuning setup, with an untouched 48-day holdout.
+The pipeline evaluates chronological expanding windows and a later-date holdout. It includes zero and median predictors, Ridge, LightGBM, and XGBoost. Optuna tunes LightGBM on a development fold; selected settings are refit on development data before holdout evaluation.
 
-### Sequence models and ensembles
+### Sequence modeling and ensembling
 
-`Code/Optiver_DL_Ensemble.py` reuses the tabular features and adds CatBoost, a GRU, and a causal temporal Transformer. The neural models read each stock’s history as a 12-step sequence covering 120 seconds, using 15 scaled features per step. The script selects neural configurations on expanding validation folds, combines out-of-fold predictions to select blend weights, then evaluates on later dates.
-
-The ensemble results below are from **quick mode**: the most recent 120 days, split into 96 development days and a 24-day holdout (date IDs 457–480). They are not directly comparable with the 48-day holdout results above.
+`Code/Optiver_DL_Ensemble.py` uses the same forecasting target and tabular features. It adds CatBoost and two sequence models: a GRU and a causal temporal Transformer. Each neural model reads 12 snapshots (120 seconds) with 15 scaled features per snapshot. Neural configurations are selected on expanding validation folds, and out-of-fold predictions determine the ensemble weights.
 
 ## Results
 
-MAE is measured in the target’s original basis-point units.
+MAE is reported in the target's original basis-point units.
 
 ### Tabular pipeline
 
-| Evaluation | Model and setup | Date IDs | MAE | Comparison |
-|---|---|---:|---:|---|
-| Chronological validation | 45-feature reference LightGBM, mean across 3 windows | 289–360 | **6.31** | Development score |
-| Holdout control | 45-feature LightGBM, numeric `stock_id` | 433–480 | **5.859** | Zero baseline 5.962; **1.7% lower** |
-| Optuna tuning fold | LightGBM, 15 trials; best trial | 379–432 | **6.077** | Best tuning-fold score |
-| Optuna holdout | Selected LightGBM refit on development data | 433–480 | **5.854** | Zero baseline 5.962; **1.82% lower** |
+- A 45-feature reference LightGBM averaged **6.31 MAE** across three chronological development windows (date IDs 289–360).
+- A 45-feature LightGBM holdout control with numeric `stock_id` scored **5.859 MAE** on date IDs 433–480. The zero-prediction baseline scored **5.962 MAE** on those dates.
+- In a 15-trial Optuna run, the best tuning-fold MAE was **6.077** on date IDs 379–432. The selected LightGBM model then scored **5.854 MAE** on the untouched 48-day holdout (date IDs 433–480), against a zero-prediction MAE of **5.962**.
 
-The 45-feature holdout control and Optuna model use different stock-ID encodings and training settings, so they are separate model results.
+The 45-feature control and the 15-trial Optuna run are separate experiments with different `stock_id` encodings and training settings.
 
-### Quick-mode sequence and ensemble results
+### Sequence and ensemble run
 
-| Model | CV MAE | 24-day holdout MAE |
-|---|---:|---:|
-| Zero prediction | 5.7938 | 5.9786 |
-| Reference LightGBM | 5.7091 | 5.8987 |
-| CatBoost | 5.6906 | **5.8807** |
-| GRU | 5.7042 | 5.9096 |
-| Temporal Transformer | 5.7035 | 5.9030 |
-| Four-model blend | **5.6849** | 5.8827 |
-| CatBoost + LightGBM blend (90/10) | 5.6904 | **5.8797** |
-
-CatBoost was the best single model in the first quick run. The 90/10 blend edged it by 0.001 MAE in the second quick run, a small difference on this 24-day holdout.
+In quick mode, the script used the latest 120 days, with 96 development days and a 24-day holdout (date IDs 457–480). The 90% CatBoost / 10% LightGBM ensemble had **5.6904 out-of-fold MAE** and **5.8797 holdout MAE**. This quick-mode result uses a different date window from the 48-day tabular holdout above.
 
 ## Setup
 
