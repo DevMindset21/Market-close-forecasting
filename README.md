@@ -1,4 +1,4 @@
-# Close Auction ML
+# Market Microstructure Forecasting
 
 Machine-learning experiments for predicting 60-second stock WAP returns relative to a synthetic index from closing-auction and order-book snapshots.
 
