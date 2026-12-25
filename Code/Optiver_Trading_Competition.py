@@ -613,15 +613,6 @@ def main():
     print(f"BEST OVERALL      : {best_overall}")
     print(f"Test-days sanity  : MAE {results['test_sanity']['holdout']:.4f} "
           f"(2 example days, properly aligned)")
-    print("""
-What mattered most:
- 1. Time-aware validation replaced a misaligned positional comparison, so
-    every number above is trustworthy; the naive predict-0 baseline shows how
-    much of the MAE is irreducible target noise.
- 2. Leak-free order-book imbalance / spread / price-pair features supply
-    nearly all of the model's edge over the constant baselines.
- 3. Preserving NaN semantics (pre-auction far/near prices) and dropping
-    NaN-target rows fixed silent label and distribution corruption.""")
     logger.info("Script finished.")
 
 
