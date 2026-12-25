@@ -1,0 +1,16 @@
+.DS_Store
+.idea/
+.vscode/
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+catboost_info/
+eda_plots/
+optiver-trading-at-the-close/
+Optiver_Trading_Competition.ipynb
+
+# Keep only compact, reproducible evaluation summaries in the repository.
+results/*
+!results/mae_research/
+results/mae_research/*
