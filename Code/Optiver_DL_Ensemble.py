@@ -1,56 +1,3 @@
-"""
-Optiver "Trading at the Close" -- CatBoost + GRU + Temporal Transformer ensemble
-================================================================================
-Explores whether adding a CatBoost model and two sequence models (GRU,
-encoder-only Transformer) in a blended ensemble beats the tuned-LightGBM
-baseline (full-data holdout MAE 5.8537 vs naive 5.9623; quick-mode window:
-5.8837 vs 5.9786).
-
-HONEST ASSESSMENT BEFORE BUILDING (Step-1 verdict)
---------------------------------------------------
-* GRU -- conditionally justified. Each (stock_id, date_id) is an ordered
-  series of 55 ten-second auction snapshots. The "sequence" fed to the GRU is
-  the causal window of the last L=12 buckets (~120s) of scaled features for
-  one stock on one day, left-padded at the start of the day. That differs
-  from CatBoost's view, which sees one flat row per timestamp (current
-  snapshot + hand-made lag columns). A GRU can learn trajectory shapes the
-  hand-made lags only approximate. BUT: on tabular-ish data like this,
-  well-tuned gradient boosting usually wins standalone; competition history
-  says sequence models pay their way only as *diversity in a blend*
-  (~0.005-0.02 MAE). Every model here must earn its blend weight from
-  out-of-fold predictions or be reported as not worth it.
-* Transformer -- weakest link, included with eyes open. A causal encoder-only
-  Transformer over the SAME per-stock windows is partly redundant with the
-  GRU (same information, different inductive bias). We build it anyway
-  because it is the cheapest correct way to learn the architecture; if its
-  blend weight lands at ~0 the final report says so. The more complementary
-  variant (cross-sectional attention across the ~200 stocks at one timestamp,
-  modeling the "vs synthetic index" structure) is a stretch goal, not built.
-* CatBoost -- reasonable tabular anchor: reuses the baseline's 45 engineered
-  features; ordered boosting + native categorical handling give mild
-  diversity vs LightGBM.
-* Leakage guards: sequence windows never cross the prediction point or a
-  date boundary (left-pad + mask); scalers fit on the training fold only;
-  blend weights chosen on out-of-fold predictions only; NN early stopping
-  monitors the fold's validation block.
-* Cost: full-data NN training is hours on a Mac (torch on Apple MPS).
-  Develop with QUICK=1 (last 120 days); the same file scales to a full run.
-
-COLLABORATION NOTE
-------------------
-The infrastructure (data, sequences, CV, blending, tuning harnesses, report)
-is complete. The three model sections marked  >>> TODO(you) <<<  are yours to
-implement; each has a concept explainer and an exact spec. The script runs at
-every stage: unimplemented models are skipped with a log line, so you can
-build CatBoost -> GRU -> Transformer incrementally and validate each with a
-QUICK run before moving on.
-
-Usage
------
-  QUICK=1 python3 Code/Optiver_DL_Ensemble.py   # development run (last 120 days)
-  python3 Code/Optiver_DL_Ensemble.py           # full run (overnight-scale for NNs)
-"""
-
 import itertools
 import logging
 import os
@@ -106,9 +53,6 @@ optuna.logging.set_verbosity(optuna.logging.WARNING)
 np.random.seed(SEED)
 torch.manual_seed(SEED)
 
-# Compact feature set for the NNs. Sequence models see L timesteps of each
-# feature, so we keep the per-step vector small (cost) and scale-friendly
-# (already ratio-like/bounded); big raw sizes go in as ratios instead.
 NN_FEATURES = [
     "wap", "imb_s1", "imb_s2", "imbalance_ratio", "bid_ask_size_ratio",
     "rel_spread", "wap_minus_ref", "wap_diff1", "wap_diff3",
@@ -118,9 +62,6 @@ NN_FEATURES = [
 ]
 
 
-# ---------------------------------------------------------------------------
-# Sequence machinery (infrastructure -- nothing to implement here)
-# ---------------------------------------------------------------------------
 class SeqDataset(Dataset):
     """
     Serves one training example per (stock, day, bucket t):
@@ -232,40 +173,6 @@ def train_nn(model: nn.Module, tr_loader, va_loader, ya, lr, name):
     model.load_state_dict(best_state)
     return model, _predict_nn(model, va_loader)
 
-
-# ===========================================================================
-# >>> TODO(you) SECTION 1: CatBoost <<<
-# ===========================================================================
-# CONCEPT -- CatBoost in 60 seconds:
-#   CatBoost is gradient boosting like LightGBM/XGBoost, with two twists:
-#   (1) "ordered boosting", a permutation scheme that reduces the small
-#       target-leakage inherent in standard boosting -- a source of diversity
-#       vs LightGBM even on identical features; and
-#   (2) native categorical features: pass cat_features=["stock_id"] and it
-#       builds ordered target statistics for each stock internally -- no
-#       one-hot/label encoding, and (like LGBM) NO feature scaling is needed
-#       because tree splits are order-based, not distance-based.
-#   NaNs in numeric features are handled natively (nan_mode="Min").
-#
-# YOUR TASK -- implement the two functions below.
-#
-# make_catboost(params) spec:
-#   Return a CatBoostRegressor. Required settings:
-#     loss_function="MAE"      <- match the competition metric
-#     random_seed=SEED, verbose=0
-#     cat_features=["stock_id"]
-#     early_stopping_rounds=50
-#     iterations=..., learning_rate=..., depth=..., l2_leaf_reg=...
-#       -> take these from the `params` dict so the Optuna tuner
-#          (tune_catboost below) can search them.
-#
-# fold_catboost(Xtr, ytr, Xva, yva, params) spec:
-#   1) model = make_catboost(params)
-#   2) model.fit(Xtr, ytr, eval_set=(Xva, yva))   # early stopping needs eval_set
-#   3) return model.predict(Xva), model            # (val predictions, fitted model)
-#   Note: Xtr/Xva arrive with stock_id as a plain int column (CatBoost wants
-#   int/str categorical, not pandas category dtype -- the harness handles that).
-
 CATBOOST_DEFAULTS = dict(iterations=300 if QUICK_MODE else 1000,
                          learning_rate=0.08, depth=8, l2_leaf_reg=3.0)
 
@@ -293,36 +200,6 @@ def fold_catboost(Xtr, ytr, Xva, yva,
     model.fit(Xtr, ytr, eval_set=(Xva, yva))
     return model.predict(Xva), model
 
-
-# ===========================================================================
-# >>> TODO(you) SECTION 2: GRU <<<
-# ===========================================================================
-# CONCEPT -- GRU in 60 seconds:
-#   A GRU (Gated Recurrent Unit) reads a sequence step by step, carrying a
-#   hidden state vector that it updates with learned "update" and "reset"
-#   gates -- a cheaper cousin of the LSTM. Feeding it our (L=12, F=15) window
-#   lets it summarize HOW the order book evolved over the last 120s into one
-#   vector, from which a small MLP head predicts the 60s-ahead move.
-#
-# YOUR TASK -- implement GRURegressor(nn.Module).
-#
-# __init__(self, n_features, hidden, layers, dropout) spec:
-#   self.gru  = nn.GRU(input_size=n_features, hidden_size=hidden,
-#                      num_layers=layers, batch_first=True,
-#                      dropout=dropout if layers > 1 else 0.0)
-#   self.head = a small MLP: Linear(hidden -> hidden//2), ReLU,
-#               Dropout(dropout), Linear(hidden//2 -> 1)
-#
-# forward(self, x, mask) spec:
-#   x: (B, L, F) float32, mask: (B, L) bool (True = padding).
-#   1) out, h = self.gru(x)     # h: (layers, B, hidden)
-#   2) take the last layer's final hidden state: h[-1]  -> (B, hidden)
-#   3) return self.head(h[-1]).squeeze(-1)              -> (B,)
-#   You may IGNORE `mask` here: padding is all-zeros at the LEFT of the
-#   window, so the GRU just warms up from zeros before real data arrives.
-#   (The "proper" alternative, pack_padded_sequence, is not worth the
-#   complexity at L=12.) The Transformer section does use the mask.
-
 class GRURegressor(nn.Module):
     def __init__(self, n_features: int, hidden: int = 64, layers: int = 1,
                  dropout: float = 0.1):
@@ -348,45 +225,6 @@ GRU_CONFIGS = [
     dict(hidden=64, layers=1, dropout=0.1, lr=1e-3),
     dict(hidden=64, layers=2, dropout=0.2, lr=5e-4),
 ]
-
-
-# ===========================================================================
-# >>> TODO(you) SECTION 3: Temporal Transformer <<<
-# ===========================================================================
-# CONCEPT -- encoder-only Transformer in 90 seconds:
-#   Instead of reading the window step by step like the GRU, self-attention
-#   lets every timestep look at every (allowed) other timestep at once and
-#   decide what matters. Three pieces you need:
-#   (1) input projection: our F=15 features -> d_model dims (nn.Linear);
-#   (2) positional embedding: attention is order-blind, so we ADD a learned
-#       vector per position (nn.Embedding(L, d_model)) so the model knows
-#       "10s ago" from "120s ago";
-#   (3) masks: a CAUSAL mask (upper-triangular) forbids attending to future
-#       positions, and the PADDING mask (given to you) hides left-pad slots.
-#   Prediction: take the representation at the LAST position (the current
-#   bucket -- with the causal mask it has seen the whole past) -> MLP head.
-#
-# YOUR TASK -- implement TemporalTransformer(nn.Module).
-#
-# __init__(self, n_features, d_model, heads, layers, dropout) spec:
-#   self.proj    = nn.Linear(n_features, d_model)
-#   self.pos_emb = nn.Embedding(LOOKBACK, d_model)
-#   enc_layer    = nn.TransformerEncoderLayer(d_model=d_model, nhead=heads,
-#                     dim_feedforward=2*d_model, dropout=dropout,
-#                     batch_first=True, norm_first=True)
-#   self.encoder = nn.TransformerEncoder(enc_layer, num_layers=layers)
-#   self.head    = Linear(d_model -> d_model//2), ReLU, Dropout(dropout),
-#                  Linear(d_model//2 -> 1)
-#   causal mask (precompute once):
-#     self.register_buffer("causal",
-#         torch.triu(torch.ones(LOOKBACK, LOOKBACK, dtype=torch.bool), 1))
-#
-# forward(self, x, mask) spec:
-#   x: (B, L, F), mask: (B, L) bool (True = padding).
-#   1) h = self.proj(x) + self.pos_emb(torch.arange(L, device=x.device))
-#   2) h = self.encoder(h, mask=self.causal, src_key_padding_mask=mask)
-#   3) return self.head(h[:, -1]).squeeze(-1)   # last position = current bucket
-#      (the last position is NEVER padding -- windows always end at a real row)
 
 class TemporalTransformer(nn.Module):
     def __init__(self, n_features: int, d_model: int = 32, heads: int = 2,
@@ -438,9 +276,6 @@ def fold_lgbm_ref(Xtr, ytr, Xva, yva, params=None):
     return model.predict(Xva), model
 
 
-# ---------------------------------------------------------------------------
-# CatBoost tuning harness (infrastructure -- consumes YOUR make_catboost)
-# ---------------------------------------------------------------------------
 def tune_catboost(dev, features, dev_dates):
     """Optuna on the last fold's validation block (never on training error)."""
     make_catboost(CATBOOST_DEFAULTS)  # probe: clean skip if not implemented
@@ -470,9 +305,6 @@ def tune_catboost(dev, features, dev_dates):
     return {**CATBOOST_DEFAULTS, **study.best_params}
 
 
-# ---------------------------------------------------------------------------
-# CV / out-of-fold harness + blending (infrastructure)
-# ---------------------------------------------------------------------------
 def run_tabular_cv(name, fold_fn, dev, features, dev_dates, params=None):
     """OOF predictions over the expanding folds; returns (oof_df, last_model)."""
     frames, scores, last_model = [], [], None
@@ -561,9 +393,6 @@ def blend_weights(oof: pd.DataFrame, y: pd.Series,
     return dict(zip(names, best_w)), best_mae
 
 
-# ---------------------------------------------------------------------------
-# Main pipeline
-# ---------------------------------------------------------------------------
 def main():
     logger.info("=== CatBoost + GRU + Transformer ensemble | %s mode | "
                 "device=%s ===", "QUICK" if QUICK_MODE else "FULL", DEVICE)
