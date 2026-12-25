@@ -47,8 +47,8 @@ QUICK run before moving on.
 
 Usage
 -----
-  QUICK=1 python3 Optiver_DL_Ensemble.py   # development run (last 120 days)
-  python3 Optiver_DL_Ensemble.py           # full run (overnight-scale for NNs)
+  QUICK=1 python3 Code/Optiver_DL_Ensemble.py   # development run (last 120 days)
+  python3 Code/Optiver_DL_Ensemble.py           # full run (overnight-scale for NNs)
 """
 
 import itertools
