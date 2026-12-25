@@ -1,4 +1,4 @@
-# Market Microstructure Forecasting
+# Predicting Nasdaq Closing Price Movements
 
 The objective is to create a predictive model that forecasts closing price movements for a diverse range of Nasdaq-listed stocks using information from the order book and closing auction. The target is each stock's 60-second WAP return relative to a synthetic index.
 
@@ -38,19 +38,19 @@ The pipeline evaluates chronological expanding windows and a later-date holdout.
 
 ## Results
 
-MAE is reported in the target's original basis-point units.
+MAE is reported in the target's original basis-point units. Results below come from separate evaluation setups, so compare scores only within the stated date windows.
 
-### Tabular pipeline
+| Pipeline | Evaluation | MAE | Details |
+|---|---|---:|---|
+| Tabular LightGBM | Chronological CV | 6.31 | Mean across three development windows, date IDs 289–360. |
+| Tabular LightGBM | Zero-prediction holdout baseline | 5.962 | Date IDs 433–480. |
+| Tabular LightGBM | 45-feature holdout control | 5.859 | Numeric `stock_id`, date IDs 433–480; 1.7% lower MAE than zero predictions. |
+| Tabular LightGBM + Optuna | Best tuning fold | 6.077 | Best of 15 trials on date IDs 379–432. |
+| Tabular LightGBM + Optuna | Untouched holdout | 5.854 | Date IDs 433–480; 1.82% lower MAE than zero predictions. |
+| Sequence / ensemble pipeline | Out-of-fold ensemble | 5.6904 | Quick mode, latest 120 dates; ensemble weights 90% CatBoost and 10% LightGBM. |
+| Sequence / ensemble pipeline | Holdout ensemble | 5.8797 | Quick mode, date IDs 457–480. |
 
-- A 45-feature reference LightGBM averaged **6.31 MAE** across three chronological development windows (date IDs 289–360).
-- A 45-feature LightGBM holdout control with numeric `stock_id` scored **5.859 MAE** on date IDs 433–480. The zero-prediction baseline scored **5.962 MAE** on those dates.
-- In a 15-trial Optuna run, the best tuning-fold MAE was **6.077** on date IDs 379–432. The selected LightGBM model then scored **5.854 MAE** on the untouched 48-day holdout (date IDs 433–480), against a zero-prediction MAE of **5.962**.
-
-The 45-feature control and the 15-trial Optuna run are separate experiments with different `stock_id` encodings and training settings.
-
-### Sequence and ensemble run
-
-In quick mode, the script used the latest 120 days, with 96 development days and a 24-day holdout (date IDs 457–480). The 90% CatBoost / 10% LightGBM ensemble had **5.6904 out-of-fold MAE** and **5.8797 holdout MAE**. This quick-mode result uses a different date window from the 48-day tabular holdout above.
+The 45-feature control and 15-trial Optuna results use different `stock_id` encodings and training settings. The sequence pipeline quick-mode scores use a different date window from the tabular holdout.
 
 ## Setup
 
